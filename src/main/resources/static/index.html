@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>在线学习平台</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f6f5;color:#182d2a;font:16px/1.55 system-ui,sans-serif}
+main{width:min(1070px,100% - 32px);margin:36px auto}h1{margin:0;font-size:clamp(28px,6vw,44px)}h2{margin:0 0 12px;font-size:21px}
+header,nav,form,.actions{display:flex;gap:8px;align-items:end;flex-wrap:wrap}header{justify-content:space-between;align-items:center}
+section,article{padding:16px;background:white;border:1px solid #cfe0dc;border-radius:12px;margin:14px 0}article{background:#f8fcfb}
+label{display:grid;gap:4px}button,input,select,textarea{min-width:0;font:inherit;color:inherit;background:white;border:1px solid #9db9b2;border-radius:7px;padding:8px 10px}
+textarea{resize:vertical;max-width:100%}button{cursor:pointer}button:disabled{opacity:.55;cursor:default}
+.primary,button[aria-current=true]{background:#21645d;color:white;border-color:#21645d}
+p[role=status]{min-height:24px}.error{color:#9d2435}pre{white-space:pre-wrap;font:inherit;overflow-wrap:anywhere}
+video,img{max-width:100%;max-height:420px;display:block}summary{cursor:pointer}[v-cloak]{display:none}
+</style>
+<main id="app" v-cloak>
+  <header>
+    <h1>在线学习平台</h1>
+    <label>演示学员<select v-model="learnerId" :disabled="busy" @change="selectLearner">
+      <option value="">请选择学员</option>
+      <option v-for="row in learners" :key="row.id" :value="row.id">{{row.nickname}} · {{row.points}} 积分</option>
+    </select></label>
+  </header>
+  <p role="status" :class="{error:failed}">{{message}}</p>
+  <nav aria-label="功能模块">
+    <button v-for="(label,key) in tabs" :key="key" :aria-current="String(tab===key)" @click="switchTab(key)" :disabled="busy">{{label}}</button>
+  </nav>
+  <section v-if="tab==='courses' || tab==='points'">
+    <h2>{{tab==='points'?'积分兑课':'课程目录'}}</h2>
+    <p v-if="tab==='points'">可用积分 {{current?.points ?? 0}} · 每完成一个课时获得 10 积分</p>
+    <p v-if="!visibleCourses.length">暂无课程</p>
+    <article v-for="course in visibleCourses" :key="course.id">
+      <strong>{{course.title}}</strong><pre>{{course.description}}</pre>
+      <p>模拟价格 {{money(course.price)}}<span v-if="course.point_price>0"> · {{course.point_price}} 积分可兑换</span></p>
+      <div class="actions">
+        <button v-if="owned(course)" class="primary" :disabled="busy" @click="openCourse(course)">进入学习</button>
+        <template v-else>
+          <button v-if="tab==='courses'" class="primary" :disabled="busy" @click="purchase(course,'SIMULATED')">{{Number(course.price)?'模拟购买':'免费开通'}}</button>
+          <button v-if="course.point_price>0" :disabled="busy" @click="purchase(course,'POINTS')">积分兑换</button>
+        </template>
+      </div>
+    </article>
+  </section>
+  <section v-if="tab==='study'">
+    <h2>我的课程</h2>
+    <p v-if="!ownedCourses.length">开通课程后在这里学习。</p>
+    <div class="actions">
+      <button v-for="course in ownedCourses" :key="course.id" :aria-current="String(course.id===selected?.id)" :disabled="busy" @click="openCourse(course)">{{course.title}}</button>
+    </div>
+    <template v-if="selected">
+      <h2>{{selected.title}} · 课时</h2>
+      <p v-if="!study.lessons.length">暂无课时</p>
+      <article v-for="lesson in study.lessons" :key="lesson.id">
+        <strong>{{lesson.title}} · {{lesson.kind==='VIDEO'?'视频':'图文'}}</strong>
+        <pre>{{lesson.content}}</pre>
+        <video v-if="lesson.kind==='VIDEO'" :src="lesson.media_url" controls preload="none" @error="mediaError"></video>
+        <img v-else-if="lesson.media_url" :src="lesson.media_url" alt="课时配图" loading="lazy" @error="mediaError">
+        <button :disabled="busy || lesson.completed" @click="complete(lesson)">{{lesson.completed?'已完成':'完成课时，领取 10 积分'}}</button>
+      </article>
+      <h2>在线资源与资料下载</h2>
+      <p v-if="!study.resources.length">暂无资料</p>
+      <article v-for="resource in study.resources" :key="resource.id">
+        <details><summary>{{resource.title}}</summary><pre>{{resource.content}}</pre></details>
+        <a :href="'/api/resources/'+resource.id+'/download?learner='+learnerId">下载 TXT</a>
+      </article>
+    </template>
+  </section>
+  <section v-if="tab==='orders'">
+    <h2>课程订单</h2>
+    <p v-if="!orders.length">暂无订单</p>
+    <article v-for="order in orders" :key="order.id">
+      <strong>{{order.title}} · 已开通</strong>
+      <p>{{order.method==='POINTS'?'积分兑换 '+order.points_paid+' 分':'模拟订单 '+money(order.money_paid)}} · {{order.created_at}}</p>
+    </article>
+  </section>
+  <section v-if="tab==='points'">
+    <h2>积分明细</h2>
+    <p v-if="!entries.length">暂无积分变动</p>
+    <p v-for="entry in entries" :key="entry.id">{{entry.description}} · {{entry.amount>0?'+':''}}{{entry.amount}} · {{entry.created_at}}</p>
+  </section>
+  <section v-if="tab==='manage'">
+    <h2>演示学员</h2>
+    <form @submit.prevent="addLearner">
+      <label>昵称<input v-model.trim="nickname" maxlength="80" required></label>
+      <button :disabled="busy">添加学员</button>
+    </form>
+  </section>
+  <section v-if="tab==='manage'">
+    <h2>课程管理</h2>
+    <div class="actions">
+      <button v-for="(definition,key) in definitions" :key="key" :disabled="busy" :aria-current="String(manage===key)" @click="changeManage(key)">{{definition.label}}</button>
+    </div>
+    <form @submit.prevent="save">
+      <label v-for="field in shownFields" :key="field.key">{{field.label}}
+        <select v-if="field.key==='courseId'" v-model="draft[field.key]" :disabled="!!editing" required>
+          <option value="" disabled>请选择</option><option v-for="course in courses" :value="course.id" :key="course.id">{{course.title}}</option>
+        </select>
+        <select v-else-if="field.key==='kind'" v-model="draft[field.key]" required><option value="TEXT">图文</option><option value="VIDEO">视频</option></select>
+        <textarea v-else-if="field.long" v-model.trim="draft[field.key]" :maxlength="field.max" required></textarea>
+        <input v-else v-model.trim="draft[field.key]" :type="field.type||'text'" :step="field.key==='price'?'0.01':undefined"
+          :min="field.type==='number'?'0':undefined" :maxlength="field.max" :required="field.key!=='mediaUrl'||draft.kind==='VIDEO'">
+      </label>
+      <button class="primary" :disabled="busy">{{editing?'保存修改':'新增'+definition.label}}</button>
+      <button v-if="editing" type="button" :disabled="busy" @click="reset">取消</button>
+    </form>
+    <article v-for="row in managedRows" :key="row.id">
+      <strong>{{row.title}}</strong>
+      <p v-if="row.course_id">{{courses.find(course=>course.id===row.course_id)?.title}}<span v-if="row.kind"> · {{row.kind==='VIDEO'?'视频':'图文'}}</span></p>
+      <pre>{{row.description||row.content}}</pre>
+      <div class="actions"><button :disabled="busy" @click="edit(row)">编辑</button><button :disabled="busy" @click="remove(row)">删除</button></div>
+    </article>
+  </section>
+</main>
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+<script>
+const f=(key,label,props={})=>({key,label,...props});
+const title=f('title','标题',{max:150}), course=f('courseId','所属课程',{db:'course_id'}), content=f('content','正文',{long:true,max:6000});
+const definitions={
+  courses:{label:'课程',fields:[title,f('description','简介',{long:true,max:2000}),f('price','模拟价格',{type:'number',initial:'0'}),f('pointPrice','兑课积分（0 不开放）',{type:'number',db:'point_price',initial:'0'})]},
+  lessons:{label:'课时',fields:[course,title,f('kind','类型',{initial:'TEXT'}),content,f('mediaUrl','媒体直链',{db:'media_url',max:1000})]},
+  resources:{label:'资料',fields:[course,title,content]},
+};
+Vue.createApp({
+  data:()=>({definitions,tabs:{courses:'课程目录',study:'我的学习',orders:'课程订单',points:'积分专区',manage:'课程管理'},
+    tab:'courses',manage:'courses',nickname:'',learnerId:'',selected:null,busy:false,failed:false,message:'',
+    learners:[],courses:[],lessons:[],resources:[],orders:[],entries:[],study:{lessons:[],resources:[]},editing:null,draft:{}}),
+  computed:{
+    current(){return this.learners.find(row=>row.id===this.learnerId);},
+    ownedCourses(){return this.courses.filter(course=>this.owned(course));},
+    visibleCourses(){return this.courses.filter(course=>this.tab!=='points'||course.point_price>0);},
+    definition(){return this.definitions[this.manage];},
+    managedRows(){return this[this.manage];},
+    shownFields(){return this.definition.fields.map(field=>field.key==='mediaUrl'?
+      {...field,label:this.draft.kind==='VIDEO'?'视频直链':'配图直链（可选）'}:field);},
+  },
+  mounted(){this.reset();this.run(this.load);},
+  methods:{
+    async api(path,method='GET',body){
+      const reply=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      if(!reply.ok){const issue=await reply.json().catch(()=>({}));throw Error(issue.error||'请求失败（HTTP '+reply.status+'）');}
+      if(method==='GET')return reply.json();
+    },
+    async run(action){
+      if(this.busy)return;
+      this.busy=true;this.failed=false;this.message='';
+      try{await action();}catch(e){this.failed=true;this.message=e.message;}finally{this.busy=false;}
+    },
+    async load(){
+      [this.courses,this.learners,this.lessons,this.resources]=await Promise.all([
+        this.api('courses'),this.api('learners'),this.api('catalog/lessons'),this.api('catalog/resources')]);
+      await this.loadPersonal();
+    },
+    async loadPersonal(){
+      [this.orders,this.entries]=this.learnerId?await Promise.all([
+        this.api('orders?learner='+this.learnerId),this.api('points?learner='+this.learnerId)]):[[],[]];
+      if(this.selected){
+        this.selected=this.ownedCourses.find(course=>course.id===this.selected.id)||null;
+        if(this.selected)await this.loadStudy();
+      }
+    },
+    async loadStudy(){this.study=await this.api('courses/'+this.selected.id+'/study?learner='+this.learnerId);},
+    selectLearner(){this.selected=null;return this.run(this.loadPersonal);},
+    switchTab(key){this.tab=key;this.message='';},
+    owned(course){return this.orders.some(order=>order.course_id===course.id);},
+    money(value){return '¥'+Number(value).toFixed(2);},
+    needLearner(){if(!this.current)throw Error('请先选择演示学员，可到课程管理添加');},
+    addLearner(){return this.run(async()=>{
+      const nickname=this.nickname;
+      await this.api('learners','POST',{nickname});
+      this.nickname='';await this.load();this.learnerId=this.learners.find(row=>row.nickname===nickname).id;
+      this.selected=null;await this.loadPersonal();this.message='学员已创建';
+    });},
+    purchase(course,method){return this.run(async()=>{
+      this.needLearner();
+      const question=method==='POINTS'?'确认使用 '+course.point_price+' 积分开通？':'确认以 '+this.money(course.price)+' 模拟开通？';
+      if(!confirm(question))return;
+      await this.api('courses/'+course.id+'/orders','POST',{learnerId:this.learnerId,method});
+      this.learners=await this.api('learners');await this.loadPersonal();this.message='课程已开通';
+    });},
+    openCourse(course){return this.run(async()=>{
+      this.needLearner();
+      const next=await this.api('courses/'+course.id+'/study?learner='+this.learnerId);
+      this.selected=course;this.study=next;this.tab='study';
+    });},
+    complete(row){return this.run(async()=>{
+      await this.api('lessons/'+row.id+'/complete?learner='+this.learnerId,'POST');
+      this.learners=await this.api('learners');await this.loadPersonal();this.message='已完成课时，获得 10 积分';
+    });},
+    mediaError(){this.failed=true;this.message='无法加载该媒体，请核对直链和文件格式';},
+    reset(){this.editing=null;this.draft=Object.fromEntries(this.definition.fields.map(field=>[field.key,field.initial??'']));},
+    changeManage(key){this.manage=key;this.message='';this.reset();},
+    edit(row){this.editing=row.id;this.draft=Object.fromEntries(this.definition.fields.map(field=>[field.key,row[field.db||field.key]??'']));},
+    save(){return this.run(async()=>{
+      const body={...this.draft};
+      if(this.manage==='courses'){body.price=String(body.price);body.pointPrice=Number(body.pointPrice);}
+      await this.api(this.manage+(this.editing?'/'+this.editing:''),this.editing?'PUT':'POST',body);
+      this.reset();await this.load();this.message='已保存';
+    });},
+    remove(row){
+      if(!confirm('确认删除这条记录？'))return;
+      return this.run(async()=>{await this.api(this.manage+'/'+row.id,'DELETE');this.reset();await this.load();this.message='已删除';});
+    },
+  },
+}).mount('#app');
+</script>
+</html>
